@@ -20,9 +20,18 @@ on:
         type: boolean
         default: true
       database:
-        description: Run `make test-api-integration` (the target starts its own throwaway Postgres).
+        description: Repo has a database. Also the default for `integration`.
         type: boolean
         default: true
+      # A word, not a boolean, because a boolean input can't default to another
+      # input (and "true"/"false" strings read as booleans to actionlint).
+      integration:
+        description: >-
+          Run `make test-api-integration`: `auto` (default; same as `database`, so
+          existing callers are unchanged), `run` (e.g. integration tests that need
+          no database) or `skip`.
+        type: string
+        default: auto
       e2e:
         description: Run `make e2e` (Playwright against the repo's own stack).
         type: boolean
@@ -186,12 +195,23 @@ jobs:
 
   test-api-integration:
     name: Test (api integration)
-    if: ${{ inputs.api && inputs.database }}
+    # `integration: auto` follows `database` (backward compatible). Any value but
+    # auto/skip runs the job, so a typo fails the check below instead of silently
+    # skipping the tests.
+    if: ${{ inputs.api && ((inputs.integration == 'auto' && inputs.database) || (inputs.integration != 'auto' && inputs.integration != 'skip')) }}
     runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
+      - name: Check the integration input
+        env:
+          INTEGRATION: ${{ inputs.integration }}
+        run: |
+          case "$INTEGRATION" in
+            auto|run|skip) ;;
+            *) echo "::error::integration must be auto, run or skip (got '$INTEGRATION')"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
       - name: Set up Go
         uses: actions/setup-go@v7

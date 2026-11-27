@@ -30,3 +30,15 @@ jobs:
     with:
       working-directory: sample-app
       e2e-shards: 2
+
+  # `integration: run` with `database: false` (no e2e, to keep it cheap): the
+  # integration job must still run.
+  sample-app-integration-only:
+    name: sample-app (integration without database)
+    needs: actionlint
+    uses: ./.github/workflows/checks.yml
+    with:
+      working-directory: sample-app
+      e2e: false
+      database: false
+      integration: run

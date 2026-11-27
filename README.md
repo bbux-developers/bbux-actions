@@ -11,7 +11,7 @@ The standard these implement is `cms-design/21-gold-standard.md` in bbux
 |---|---|---|
 | `.github/workflows/checks.yml` | ready (`v1`) | lint, typecheck, unit tests, API integration tests, sharded Playwright e2e |
 | `release.yml`, `build-image`, `release-static`, `teardown` | not yet (phase S3) | build + push the image, release to staging |
-| `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` |
+| `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` (full, and once with `database: false, integration: run`) |
 
 ## Use it
 
@@ -35,6 +35,16 @@ Static site (no API, no database):
     with: { api: false, database: false }
 ```
 
+API with integration tests but no database (they still run):
+
+```yaml
+    with: { database: false, integration: run }
+```
+
+`integration` is a word (`auto` / `run` / `skip`), not a boolean, because a
+boolean input can't default to another input. Any other value fails the job
+rather than silently skipping the tests.
+
 Require the **`checks / All checks`** status in branch protection: it is one
 stable job that passes only when every applicable check passed (skipped jobs
 count as passed).
@@ -47,7 +57,7 @@ count as passed).
 | Typecheck | `make install-web`, `make typecheck` | `web` |
 | Test (api) | `make test-api` | `api` |
 | Test (web) | `make install-web`, `make test-web` | `web` |
-| Test (api integration) | `make test-api-integration` | `api` and `database` |
+| Test (api integration) | `make test-api-integration` | `api` and `integration` (`auto` = `database`) |
 | E2E (shard i/n) | `make install-web`, `make e2e-install`, `make e2e SHARD=i/n` | `e2e`; after Lint + Typecheck pass |
 | All checks | aggregates the above | always |
 
@@ -59,7 +69,8 @@ count as passed).
 |---|---|---|---|
 | `api` | bool | `true` | Repo has a Go API |
 | `web` | bool | `true` | Repo has a pnpm web app |
-| `database` | bool | `true` | Run `make test-api-integration` |
+| `database` | bool | `true` | Repo has a database; the default for `integration` |
+| `integration` | string | `auto` | Run `make test-api-integration`: `auto` follows `database` (so existing callers are unchanged), `run` always runs it (integration tests that need no database), `skip` never does |
 | `e2e` | bool | `true` | Run `make e2e` |
 | `e2e-shards` | number | `1` | Parallel e2e shards |
 | `working-directory` | string | `.` | Where the root Makefile is |
@@ -89,7 +100,7 @@ this behaviour. All are standard gold-standard targets.
 | `typecheck` | `web` | Typecheck the web app (and the e2e specs if they have their own tsconfig). |
 | `test-api` | `api` | Go unit tests; no database. Integration tests must **skip** here (e.g. when `TEST_DATABASE_URL` is unset). |
 | `test-web` | `web` | Web unit tests (vitest). |
-| `test-api-integration` | `api` + `database` | Start its **own** throwaway Postgres (docker, `postgres:16-alpine`), run the full Go suite against it, remove it. Use a random or repo-unique host port so it never clashes with the dev stack. |
+| `test-api-integration` | `api` + `integration` (`auto` = `database`) | Start its **own** throwaway Postgres (docker, `postgres:16-alpine`), run the full Go suite against it, remove it. Use a random or repo-unique host port so it never clashes with the dev stack. |
 | `e2e-install` | `e2e` | Install the Playwright browser **with OS deps**: `pnpm exec playwright install --with-deps chromium`. |
 | `e2e` | `e2e` | From nothing: bring up a **fresh** stack (e.g. `docker compose down -v` then `up --build -d --wait`), wait until it serves, then run Playwright. **Must honour `SHARD`** (see below). |
 
