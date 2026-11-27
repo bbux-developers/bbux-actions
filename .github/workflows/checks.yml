@@ -205,6 +205,7 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - name: Check the integration input
+        working-directory: .   # runs before checkout, so working-directory doesn't exist yet
         env:
           INTEGRATION: ${{ inputs.integration }}
         run: |
