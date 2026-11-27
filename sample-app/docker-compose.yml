@@ -1,0 +1,39 @@
+# sample-app local stack. Every image is pinned; host ports are this fixture's
+# fixed block (web 3060, api 8160, db 5472).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: sample
+    ports: ["5472:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sample"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: { context: ., dockerfile: Dockerfile.api }
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://postgres:postgres@db:5432/sample?sslmode=disable
+    ports: ["8160:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      retries: 30
+
+  web:
+    build: { context: apps/web, dockerfile: Dockerfile.dev }
+    environment:
+      API_URL: http://api:8080
+    ports: ["3060:5173"]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5173/"]
+      interval: 2s
+      retries: 30

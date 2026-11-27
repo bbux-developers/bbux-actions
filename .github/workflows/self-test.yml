@@ -1,0 +1,32 @@
+# Lints every workflow, then runs the reusable checks.yml for real against
+# sample-app (2 e2e shards, so sharding is exercised too).
+name: self-test
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: make lint
+        run: make lint
+
+  sample-app:
+    name: sample-app
+    needs: actionlint
+    uses: ./.github/workflows/checks.yml
+    with:
+      working-directory: sample-app
+      e2e-shards: 2

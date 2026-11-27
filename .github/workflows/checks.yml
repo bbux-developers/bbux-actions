@@ -1,0 +1,308 @@
+# Reusable checks for every bbux app repo (cms-design/21 § Must: CI).
+#
+# Every job runs MAKE TARGETS ONLY, so CI and a laptop can't disagree. The
+# make-target contract a calling repo must meet is in README.md.
+#
+#   jobs:
+#     checks:
+#       uses: bbux-developers/bbux-actions/.github/workflows/checks.yml@v1
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      api:
+        description: Repo has a Go API (runs lint-api via `make lint`, `make test-api`).
+        type: boolean
+        default: true
+      web:
+        description: Repo has a web app (pnpm; runs `make typecheck`, `make test-web`).
+        type: boolean
+        default: true
+      database:
+        description: Run `make test-api-integration` (the target starts its own throwaway Postgres).
+        type: boolean
+        default: true
+      e2e:
+        description: Run `make e2e` (Playwright against the repo's own stack).
+        type: boolean
+        default: true
+      e2e-shards:
+        description: Number of parallel e2e shards; each runs `make e2e SHARD=i/n`.
+        type: number
+        default: 1
+      working-directory:
+        description: Directory holding the root Makefile, relative to the repo root.
+        type: string
+        default: .
+      go-version-file:
+        description: Go version source, relative to working-directory.
+        type: string
+        default: go.mod
+      web-dir:
+        description: Web app directory (its package.json pins packageManager), relative to working-directory.
+        type: string
+        default: apps/web
+      node-version:
+        description: Node.js version.
+        type: string
+        default: "22"
+      playwright-report-paths:
+        description: Paths (relative to working-directory/web-dir) uploaded when an e2e shard fails.
+        type: string
+        default: |
+          playwright-report
+          test-results
+
+permissions:
+  contents: read
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+jobs:
+  lint:
+    name: Lint
+    if: ${{ inputs.api || inputs.web }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        if: ${{ inputs.api }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache-dependency-path: "**/go.sum"
+      - name: Set up Node
+        if: ${{ inputs.web }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        if: ${{ inputs.web }}
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          pm=$(node -p "require('./package.json').packageManager || ''")
+          case "$pm" in
+            pnpm@latest*|"") echo "::error file=${{ inputs.web-dir }}/package.json::packageManager must pin pnpm to an exact version (got '$pm')"; exit 1 ;;
+            pnpm@[0-9]*) ;;
+            *) echo "::error file=${{ inputs.web-dir }}/package.json::packageManager must be pnpm (got '$pm')"; exit 1 ;;
+          esac
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache pnpm store
+        if: ${{ inputs.web }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+      - name: make install-web
+        if: ${{ inputs.web }}
+        run: make install-web
+      - name: make lint
+        run: make lint
+
+  typecheck:
+    name: Typecheck
+    if: ${{ inputs.web }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+      - name: make install-web
+        run: make install-web
+      - name: make typecheck
+        run: make typecheck
+
+  test-api:
+    name: Test (api)
+    if: ${{ inputs.api }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache-dependency-path: "**/go.sum"
+      - name: make test-api
+        run: make test-api
+
+  test-web:
+    name: Test (web)
+    if: ${{ inputs.web }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+      - name: make install-web
+        run: make install-web
+      - name: make test-web
+        run: make test-web
+
+  test-api-integration:
+    name: Test (api integration)
+    if: ${{ inputs.api && inputs.database }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache-dependency-path: "**/go.sum"
+      # The target owns its Postgres (a throwaway docker container), exactly as
+      # it does locally; the runner provides docker.
+      - name: make test-api-integration
+        run: make test-api-integration
+
+  e2e-plan:
+    name: E2E plan
+    if: ${{ inputs.e2e }}
+    runs-on: ubuntu-24.04
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      total: ${{ steps.plan.outputs.total }}
+    steps:
+      - id: plan
+        env:
+          SHARDS: ${{ inputs.e2e-shards }}
+        run: |
+          if ! [ "$SHARDS" -ge 1 ] 2>/dev/null; then echo "::error::e2e-shards must be >= 1 (got '$SHARDS')"; exit 1; fi
+          echo "shards=$(seq 1 "$SHARDS" | jq -cs .)" >> "$GITHUB_OUTPUT"
+          echo "total=$SHARDS" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    name: E2E (shard ${{ matrix.shard }}/${{ needs.e2e-plan.outputs.total }})
+    needs: [e2e-plan, lint, typecheck]
+    # Run after lint/typecheck pass (or were skipped as not applicable).
+    if: ${{ !cancelled() && inputs.e2e && needs.e2e-plan.result == 'success' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.e2e-plan.outputs.shards) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        if: ${{ inputs.api }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache-dependency-path: "**/go.sum"
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+      - name: make install-web
+        run: make install-web
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+      - name: make e2e-install
+        run: make e2e-install
+      - name: make e2e SHARD=${{ matrix.shard }}/${{ needs.e2e-plan.outputs.total }}
+        env:
+          SHARD: ${{ matrix.shard }}/${{ needs.e2e-plan.outputs.total }}
+        run: make e2e SHARD="$SHARD"
+      - name: Locate Playwright report
+        id: report
+        if: ${{ failure() }}
+        working-directory: .
+        env:
+          BASE: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+          PATHS: ${{ inputs.playwright-report-paths }}
+        run: |
+          {
+            echo "paths<<EOF_PATHS"
+            while IFS= read -r p; do [ -n "$p" ] && echo "$BASE/$p"; done <<< "$PATHS"
+            echo "EOF_PATHS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-shard-${{ matrix.shard }}
+          path: ${{ steps.report.outputs.paths }}
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # One stable status to require in branch protection, whatever ran.
+  checks:
+    name: All checks
+    if: ${{ always() }}
+    needs: [lint, typecheck, test-api, test-web, test-api-integration, e2e-plan, e2e]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::a check did not pass ($r)"; exit 1 ;; esac
+          done
