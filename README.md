@@ -12,6 +12,7 @@ The standard these implement is `cms-design/21-gold-standard.md` in bbux
 | `.github/workflows/checks.yml` | ready (`v1`) | lint, typecheck, unit tests, API integration tests, sharded Playwright e2e |
 | `.github/workflows/release.yml` | ready (`v1`) | build per `bbux.toml` (image → `registry.fly.io/bbux-apps`, or a static site) and release it to bbux staging, authenticated by GitHub OIDC |
 | `teardown` (stop a branch's deployments on branch delete) | not yet | |
+| `.github/workflows/deploy-fly.yml` | ready (`v1`) | prod deploy for repos whose prod is its own Fly app: checks, refuse a tag that isn't on `main`, `flyctl deploy` (secret `FLY_API_TOKEN`) |
 | `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` (full, and once with `database: false, integration: run`), and `release.yml` as a dry run against `examples/sample-app/` |
 
 ## Use it
@@ -89,6 +90,16 @@ count as passed).
 - Playwright browsers cached on `pnpm-lock.yaml`.
 - Runners are `ubuntu-24.04` with docker, so targets may use `docker` / `docker compose`.
 
+## Branches
+
+Every app repo has `dev` (dev: every push releases) and `main` (prod: only a
+release tag `vX.Y.Z` on main releases). `release.yml` handles both: a branch
+run releases the deployments tracking that branch, a tag run (only when the
+tagged commit is on `main`) releases the deployments that release on tags.
+Repos whose prod is its own Fly app add a `prod` job calling
+`deploy-fly.yml` on tags (see its header). bbux cms-design/20 § Branches: dev
+and main has the whole picture.
+
 ## `release.yml`
 
 The whole release setup of an app repo is this file (bbux's App page shows it
@@ -100,7 +111,8 @@ same):
 name: release
 on:
   push:
-    branches: ['**']
+    branches: [dev]
+    tags: ['v*']
   workflow_dispatch:          # bbux's Release button runs it
 permissions:
   id-token: write             # the OIDC token bbux authenticates the release with

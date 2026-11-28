@@ -1,7 +1,8 @@
 # Reusable release workflow for every bbux app repo (cms-design/20 § Release
 # flow, cms-design/21 § Must: CI). Builds what the repo's bbux.toml says and
 # hands it to bbux, which releases it to every deployment tracking the pushed
-# branch.
+# branch, or, for a release tag (vX.Y.Z) on main, to every deployment that
+# releases on tags (cms-design/20 § Branches: dev and main).
 #
 #   kind = "container": build the repo's Dockerfile (linux/amd64), push it to
 #     registry.fly.io/bbux-apps:<repo>-<sha>, POST /api/deploy/release with
@@ -19,7 +20,7 @@
 # branch x") is green; a 4xx/5xx fails the run with bbux's sentence.
 #
 #   # .github/workflows/release.yml in the app repo
-#   on: { push: { branches: ['**'] }, workflow_dispatch: {} }
+#   on: { push: { branches: [dev], tags: ['v*'] }, workflow_dispatch: {} }
 #   permissions: { id-token: write, contents: read }
 #   jobs:
 #     release:
@@ -59,6 +60,10 @@ on:
         description: Web app directory (its package.json pins packageManager), relative to working-directory. Static builds only.
         type: string
         default: apps/web
+      prod-branch:
+        description: A tag run releases only when the tagged commit is on this branch.
+        type: string
+        default: main
       dry-run:
         description: Build, but push nothing and POST nothing (prints the request instead). For this repo's self-test.
         type: boolean
@@ -126,6 +131,9 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # A tag run checks the tag is on prod-branch, which needs history.
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
 
       - name: Read bbux.toml
         id: manifest
@@ -158,15 +166,29 @@ jobs:
         id: facts
         env:
           REF_TYPE: ${{ github.ref_type }}
-          BRANCH: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PROD_BRANCH: ${{ inputs.prod-branch }}
           REPO: ${{ github.event.repository.name }}
           REGISTRY_REPO: ${{ inputs.registry-repository }}
         run: |
-          if [ "$REF_TYPE" != "branch" ]; then
-            echo "::error::bbux releases a branch; this run is for a $REF_TYPE ($BRANCH). Trigger release.yml on branch pushes (on: push: branches)."
-            exit 1
-          fi
           sha=$(git rev-parse HEAD)
+          case "$REF_TYPE" in
+            branch) BRANCH="$REF_NAME" ;;
+            tag)
+              # A release tag ships prod: refuse one that isn't on prod-branch,
+              # so a stray tag on a side branch can't reach production. bbux
+              # takes the tag from the token; the body carries no branch.
+              git fetch --no-tags origin "$PROD_BRANCH" >/dev/null 2>&1 || true
+              if ! git merge-base --is-ancestor "$sha" "origin/$PROD_BRANCH"; then
+                echo "::error::tag $REF_NAME ($sha) is not on $PROD_BRANCH; refusing to release it"
+                exit 1
+              fi
+              echo "tag $REF_NAME is on $PROD_BRANCH"
+              BRANCH="" ;;
+            *)
+              echo "::error::bbux releases a branch push or a release tag; this run is for a $REF_TYPE ($REF_NAME)"
+              exit 1 ;;
+          esac
           {
             echo "branch=$BRANCH"
             echo "sha=$sha"
@@ -275,7 +297,7 @@ jobs:
 
           if [ "$DRY_RUN" = "true" ]; then
             echo "dry run: would POST to $BBUX_URL (audience $AUDIENCE):"
-            if [ "$KIND" = "container" ]; then jq . "$body"; else echo "release-static branch=$BRANCH commit_sha=$SHA artifact=$(du -h "$RUNNER_TEMP/site.tgz" | cut -f1)"; fi
+            if [ "$KIND" = "container" ]; then jq . "$body"; else echo "release-static branch=${BRANCH:-(tag run)} commit_sha=$SHA artifact=$(du -h "$RUNNER_TEMP/site.tgz" | cut -f1)"; fi
             exit 0
           fi
 

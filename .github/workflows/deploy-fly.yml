@@ -1,0 +1,126 @@
+# Reusable prod deploy for repos whose prod is its own Fly app (bbux →
+# bbux-cms, tcms-codes-react → tcms-codes). cms-design/20 § Branches: dev and
+# main: a release tag (vX.Y.Z) on main ships prod; this is the Fly half of that.
+#
+#   checks (checks.yml, same inputs) ─▶ tag on main? ─▶ flyctl deploy
+#
+# Refuses a tag whose commit isn't on prod-branch, so a stray tag on a side
+# branch can't reach production. The only secret is FLY_API_TOKEN: a deploy
+# token for that one Fly app (`fly tokens create deploy -a <app>`), set as a
+# repository secret.
+#
+#   # in the app repo's release.yml, beside the bbux release job
+#   prod:
+#     if: startsWith(github.ref, 'refs/tags/v')
+#     uses: bbux-developers/bbux-actions/.github/workflows/deploy-fly.yml@v1
+#     with:
+#       fly-config: infra/fly/<app>.fly.toml
+#     secrets:
+#       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+name: deploy-fly
+
+on:
+  workflow_call:
+    inputs:
+      fly-config:
+        description: The app's fly.toml, relative to working-directory.
+        type: string
+        required: true
+      working-directory:
+        description: Directory to deploy from (holds the Dockerfile the fly.toml builds), relative to the repo root.
+        type: string
+        default: .
+      prod-branch:
+        description: The tagged commit must be on this branch.
+        type: string
+        default: main
+      checks:
+        description: Run checks.yml first; deploy only if it passes.
+        type: boolean
+        default: true
+      checks-api:
+        description: checks.yml `api` input.
+        type: boolean
+        default: true
+      checks-web:
+        description: checks.yml `web` input.
+        type: boolean
+        default: true
+      checks-database:
+        description: checks.yml `database` input.
+        type: boolean
+        default: true
+      checks-integration:
+        description: checks.yml `integration` input (auto | run | skip).
+        type: string
+        default: auto
+      checks-e2e:
+        description: checks.yml `e2e` input.
+        type: boolean
+        default: true
+      checks-e2e-shards:
+        description: checks.yml `e2e-shards` input.
+        type: number
+        default: 1
+    secrets:
+      FLY_API_TOKEN:
+        description: Fly deploy token for the app in fly-config.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    if: ${{ inputs.checks }}
+    uses: bbux-developers/bbux-actions/.github/workflows/checks.yml@v1
+    with:
+      working-directory: ${{ inputs.working-directory }}
+      api: ${{ inputs.checks-api }}
+      web: ${{ inputs.checks-web }}
+      database: ${{ inputs.checks-database }}
+      integration: ${{ inputs.checks-integration }}
+      e2e: ${{ inputs.checks-e2e }}
+      e2e-shards: ${{ inputs.checks-e2e-shards }}
+
+  deploy:
+    name: Deploy ${{ github.ref_name }}
+    needs: [checks]
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One prod deploy per repo at a time; a newer tag cancels an older one.
+    concurrency:
+      group: deploy-fly-${{ github.repository }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The tag is on ${{ inputs.prod-branch }}
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PROD_BRANCH: ${{ inputs.prod-branch }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::prod deploys from a release tag; this run is for a $REF_TYPE ($REF_NAME)"
+            exit 1
+          fi
+          git fetch --no-tags origin "$PROD_BRANCH" >/dev/null 2>&1 || true
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$PROD_BRANCH"; then
+            echo "::error::tag $REF_NAME ($GITHUB_SHA) is not on $PROD_BRANCH; refusing to deploy it"
+            exit 1
+          fi
+          echo "tag $REF_NAME is on $PROD_BRANCH"
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - name: flyctl deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_CONFIG: ${{ inputs.fly-config }}
+          VERSION: ${{ github.ref_name }}
+        run: flyctl deploy --remote-only -c "$FLY_CONFIG" --build-arg BUILD_VERSION="$VERSION"
