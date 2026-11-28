@@ -10,8 +10,9 @@ The standard these implement is `cms-design/21-gold-standard.md` in bbux
 | Workflow | Status | Does |
 |---|---|---|
 | `.github/workflows/checks.yml` | ready (`v1`) | lint, typecheck, unit tests, API integration tests, sharded Playwright e2e |
-| `release.yml`, `build-image`, `release-static`, `teardown` | not yet (phase S3) | build + push the image, release to staging |
-| `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` (full, and once with `database: false, integration: run`) |
+| `.github/workflows/release.yml` | ready (`v1`) | build per `bbux.toml` (image → `registry.fly.io/bbux-apps`, or a static site) and release it to bbux staging, authenticated by GitHub OIDC |
+| `teardown` (stop a branch's deployments on branch delete) | not yet | |
+| `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` (full, and once with `database: false, integration: run`), and `release.yml` as a dry run against `examples/sample-app/` |
 
 ## Use it
 
@@ -88,6 +89,75 @@ count as passed).
 - Playwright browsers cached on `pnpm-lock.yaml`.
 - Runners are `ubuntu-24.04` with docker, so targets may use `docker` / `docker compose`.
 
+## `release.yml`
+
+The whole release setup of an app repo is this file (bbux's App page shows it
+under "CI setup"; `examples/sample-app/.github/workflows/release.yml` is the
+same):
+
+```yaml
+# .github/workflows/release.yml
+name: release
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:          # bbux's Release button runs it
+permissions:
+  id-token: write             # the OIDC token bbux authenticates the release with
+  contents: read
+jobs:
+  release:
+    uses: bbux-developers/bbux-actions/.github/workflows/release.yml@v1
+    secrets:
+      FLY_REGISTRY_TOKEN: ${{ secrets.FLY_REGISTRY_TOKEN }}
+```
+
+What it does, by the repo's `bbux.toml` `kind`:
+
+| kind | Build | Sends |
+|---|---|---|
+| `container` | `docker buildx` of the `Dockerfile`, `linux/amd64`, pushed as `registry.fly.io/bbux-apps:<repo>-<sha>` (no attestations: Fly's registry refuses them) | `POST <bbux-url>/api/deploy/release` JSON `{branch, image: registry.fly.io/bbux-apps@sha256:…, commit_sha, commit_message, manifest}` |
+| `static` | `make install-web`, `make build`, tar of `[static] output` | `POST <bbux-url>/api/deploy/release-static` multipart (`branch`, `commit_sha`, `commit_message`, `manifest`, file `artifact`) |
+
+**Authentication is the run's GitHub OIDC token** (audience = `bbux-url`).
+bbux verifies it against GitHub's keys and takes the **app** from the
+`repository` claim (the app whose Repository is that GitHub repo) and the
+**branch** from the `ref` claim. There is no bbux token to store; a workflow in
+another repository, or for another branch, can't release here.
+
+**Result:** 200 is green (released, or "no deployment tracks branch x"). Any
+4xx/5xx fails the run with bbux's sentence, e.g. `deployment tcms needs a
+secret that is not set: EH_ATS_TOKEN`, an unknown `bbux.toml` key, or
+`no bbux app has the repository github.com/acme/x`.
+
+### Inputs
+
+| Input | Type | Default | Meaning |
+|---|---|---|---|
+| `bbux-url` | string | `https://app.bbux.dev` | Where releases go |
+| `audience` | string | `bbux-url` | OIDC audience bbux expects (`RELEASE_OIDC_AUDIENCE` on bbux) |
+| `working-directory` | string | `.` | Holds `bbux.toml`, the Dockerfile and the root Makefile |
+| `dockerfile` | string | `Dockerfile` | relative to `working-directory` |
+| `registry-repository` | string | `registry.fly.io/bbux-apps` | Fly has one registry repository per app; every repo shares it |
+| `node-version`, `web-dir` | string | `22`, `apps/web` | static builds (pnpm via corepack, pinned by `packageManager`) |
+| `checks` | bool | `false` | run `checks.yml` first; release only if it passes (`checks-api`, `checks-web`, `checks-database`, `checks-e2e`, `checks-e2e-shards` pass through) |
+| `dry-run` | bool | `false` | build, but push and send nothing (this repo's self-test) |
+
+Secret: `FLY_REGISTRY_TOKEN` (containers only): a Fly token that can push to
+the `bbux-apps` registry. Set it **once per GitHub organisation** as an
+organisation secret (bbux-developers, total-cms), not per repository.
+
+### Releasing (first time, for a new repository)
+
+1. In bbux (app.bbux.dev → Apps): create the App with **Repository** =
+   `https://github.com/<owner>/<repo>`, then a **Deployment** for the branch.
+2. In the repository: add `bbux.toml` and the caller file above.
+3. In the GitHub organisation (once): secret `FLY_REGISTRY_TOKEN`.
+4. Push. The deployment shows the release; its Release button can rerun it.
+
+`make example-run` builds `examples/sample-app` exactly as `release.yml` would
+(linux/amd64) and checks its `/health` locally.
+
 ## The make-target contract
 
 A calling repo's root Makefile (in `working-directory`) must provide these, with
@@ -141,7 +211,12 @@ reporter (`open: 'never'`) so a failed shard uploads a readable report; set
 | `make help` | List targets |
 | `make lint` | actionlint (with shellcheck) over all workflows, pinned docker image |
 | `make test` | Run `sample-app`'s checks locally, the same targets CI calls (needs Go, pnpm, docker) |
+| `make example-run` | Build `examples/sample-app` (linux/amd64), run it, check `/health` |
 | `make tag-v1` | Move + push the `v1` tag |
+
+`examples/sample-app/` is the smallest releasable app (Go `/health`,
+Dockerfile, `bbux.toml`, the caller `release.yml`): copy it to a new
+repository to try a real release end to end.
 
 `sample-app/` is a tiny gold-standard repo (Go `/health` API, Vite + TS web,
 Postgres, Playwright) that exists only to exercise `checks.yml`. Its local

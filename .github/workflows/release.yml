@@ -1,0 +1,327 @@
+# Reusable release workflow for every bbux app repo (cms-design/20 § Release
+# flow, cms-design/21 § Must: CI). Builds what the repo's bbux.toml says and
+# hands it to bbux, which releases it to every deployment tracking the pushed
+# branch.
+#
+#   kind = "container": build the repo's Dockerfile (linux/amd64), push it to
+#     registry.fly.io/bbux-apps:<repo>-<sha>, POST /api/deploy/release with
+#     {branch, image@digest, commit_sha, commit_message, manifest}.
+#   kind = "static": make install-web + make build, tar the [static] output,
+#     POST /api/deploy/release-static (multipart).
+#
+# bbux authenticates the POST with this run's GitHub OIDC token (audience = the
+# bbux URL): it proves the repository and branch, so there is no bbux secret.
+# The caller must grant `id-token: write`. The only secret is
+# FLY_REGISTRY_TOKEN (push to the bbux-apps registry; containers only), set
+# once per GitHub organisation.
+#
+# bbux's answer decides the result: 200 (released, or "no deployment tracks
+# branch x") is green; a 4xx/5xx fails the run with bbux's sentence.
+#
+#   # .github/workflows/release.yml in the app repo
+#   on: { push: { branches: ['**'] }, workflow_dispatch: {} }
+#   permissions: { id-token: write, contents: read }
+#   jobs:
+#     release:
+#       uses: bbux-developers/bbux-actions/.github/workflows/release.yml@v1
+#       secrets:
+#         FLY_REGISTRY_TOKEN: ${{ secrets.FLY_REGISTRY_TOKEN }}
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      bbux-url:
+        description: The bbux control plane that receives the release.
+        type: string
+        default: https://app.bbux.dev
+      audience:
+        description: OIDC token audience bbux expects (RELEASE_OIDC_AUDIENCE). Empty = bbux-url.
+        type: string
+        default: ""
+      working-directory:
+        description: Directory holding bbux.toml, the Dockerfile and the root Makefile, relative to the repo root.
+        type: string
+        default: .
+      dockerfile:
+        description: Dockerfile for kind = "container", relative to working-directory.
+        type: string
+        default: Dockerfile
+      registry-repository:
+        description: The one registry repository every image goes to (Fly has one per app).
+        type: string
+        default: registry.fly.io/bbux-apps
+      node-version:
+        description: Node.js version for kind = "static" builds.
+        type: string
+        default: "22"
+      web-dir:
+        description: Web app directory (its package.json pins packageManager), relative to working-directory. Static builds only.
+        type: string
+        default: apps/web
+      dry-run:
+        description: Build, but push nothing and POST nothing (prints the request instead). For this repo's self-test.
+        type: boolean
+        default: false
+      checks:
+        description: Run checks.yml first; release only if it passes.
+        type: boolean
+        default: false
+      checks-api:
+        description: checks.yml `api` input.
+        type: boolean
+        default: true
+      checks-web:
+        description: checks.yml `web` input.
+        type: boolean
+        default: true
+      checks-database:
+        description: checks.yml `database` input.
+        type: boolean
+        default: true
+      checks-e2e:
+        description: checks.yml `e2e` input.
+        type: boolean
+        default: true
+      checks-e2e-shards:
+        description: checks.yml `e2e-shards` input.
+        type: number
+        default: 1
+    secrets:
+      FLY_REGISTRY_TOKEN:
+        description: Fly token with push access to the bbux-apps registry (kind = "container").
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+jobs:
+  checks:
+    name: Checks
+    if: ${{ inputs.checks }}
+    uses: bbux-developers/bbux-actions/.github/workflows/checks.yml@v1
+    with:
+      working-directory: ${{ inputs.working-directory }}
+      api: ${{ inputs.checks-api }}
+      web: ${{ inputs.checks-web }}
+      database: ${{ inputs.checks-database }}
+      e2e: ${{ inputs.checks-e2e }}
+      e2e-shards: ${{ inputs.checks-e2e-shards }}
+
+  release:
+    name: Release
+    needs: [checks]
+    # Runs when checks passed or were not asked for.
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read bbux.toml
+        id: manifest
+        run: |
+          if [ ! -f bbux.toml ]; then
+            echo "::error file=bbux.toml::no bbux.toml in ${PWD#"$GITHUB_WORKSPACE"/}; every bbux app has one (cms-design/21 § Must: the runtime contract)"
+            exit 1
+          fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import sys, tomllib
+          try:
+              with open("bbux.toml", "rb") as f:
+                  m = tomllib.load(f)
+          except tomllib.TOMLDecodeError as e:
+              print(f"::error file=bbux.toml::bbux.toml is not valid TOML: {e}", file=sys.stderr)
+              sys.exit(1)
+          kind = m.get("kind", "")
+          if kind not in ("container", "static"):
+              print(f'::error file=bbux.toml::kind must be "container" or "static" (got "{kind}")', file=sys.stderr)
+              sys.exit(1)
+          output = (m.get("static") or {}).get("output", "")
+          if kind == "static" and not output:
+              print('::error file=bbux.toml::kind = "static" needs [static] output = "<built dir>"', file=sys.stderr)
+              sys.exit(1)
+          print(f"kind={kind}")
+          print(f"output={output}")
+          PY
+
+      - name: Release facts
+        id: facts
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.event.repository.name }}
+          REGISTRY_REPO: ${{ inputs.registry-repository }}
+        run: |
+          if [ "$REF_TYPE" != "branch" ]; then
+            echo "::error::bbux releases a branch; this run is for a $REF_TYPE ($BRANCH). Trigger release.yml on branch pushes (on: push: branches)."
+            exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          {
+            echo "branch=$BRANCH"
+            echo "sha=$sha"
+            # Fly's registry has ONE repository per app: every repo's images
+            # share it, told apart by a unique <repo>-<sha> tag.
+            echo "tag=$REGISTRY_REPO:$(echo "$REPO" | tr '[:upper:]' '[:lower:]')-$sha"
+            echo "message<<EOF_MSG"
+            git log -1 --pretty=%B | head -c 2000
+            echo
+            echo "EOF_MSG"
+          } >> "$GITHUB_OUTPUT"
+
+      # ── container ──────────────────────────────────────────────────────────
+      - name: Check FLY_REGISTRY_TOKEN
+        if: ${{ steps.manifest.outputs.kind == 'container' && !inputs.dry-run }}
+        env:
+          FLY_REGISTRY_TOKEN: ${{ secrets.FLY_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$FLY_REGISTRY_TOKEN" ]; then
+            echo "::error::secret FLY_REGISTRY_TOKEN is not set: pass it to release.yml (secrets: FLY_REGISTRY_TOKEN: \${{ secrets.FLY_REGISTRY_TOKEN }}); it is an organisation secret, set once per GitHub org"
+            exit 1
+          fi
+      - name: Set up Buildx
+        if: ${{ steps.manifest.outputs.kind == 'container' }}
+        uses: docker/setup-buildx-action@v4
+      - name: Log in to registry.fly.io
+        if: ${{ steps.manifest.outputs.kind == 'container' && !inputs.dry-run }}
+        uses: docker/login-action@v4
+        with:
+          registry: registry.fly.io
+          username: x
+          password: ${{ secrets.FLY_REGISTRY_TOKEN }}
+      - name: Build and push the image
+        id: image
+        if: ${{ steps.manifest.outputs.kind == 'container' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.working-directory }}
+          file: ${{ inputs.working-directory }}/${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          push: ${{ !inputs.dry-run }}
+          tags: ${{ steps.facts.outputs.tag }}
+          # registry.fly.io rejects buildx's attestation manifests (doc 20 S1).
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ── static ─────────────────────────────────────────────────────────────
+      - name: Set up Node
+        if: ${{ steps.manifest.outputs.kind == 'static' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        if: ${{ steps.manifest.outputs.kind == 'static' }}
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+      - name: make install-web build
+        if: ${{ steps.manifest.outputs.kind == 'static' }}
+        run: |
+          make install-web
+          make build
+      - name: Pack the site
+        if: ${{ steps.manifest.outputs.kind == 'static' }}
+        env:
+          OUTPUT: ${{ steps.manifest.outputs.output }}
+        run: |
+          if [ ! -d "$OUTPUT" ] || [ -z "$(ls -A "$OUTPUT")" ]; then
+            echo "::error file=bbux.toml::[static] output = \"$OUTPUT\" is missing or empty after make build"
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/site.tgz" -C "$OUTPUT" .
+          echo "site: $(du -h "$RUNNER_TEMP/site.tgz" | cut -f1) from $OUTPUT"
+
+      # ── hand it to bbux ────────────────────────────────────────────────────
+      - name: Release to bbux
+        env:
+          KIND: ${{ steps.manifest.outputs.kind }}
+          BBUX_URL: ${{ inputs.bbux-url }}
+          AUDIENCE: ${{ inputs.audience || inputs.bbux-url }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          BRANCH: ${{ steps.facts.outputs.branch }}
+          SHA: ${{ steps.facts.outputs.sha }}
+          MESSAGE: ${{ steps.facts.outputs.message }}
+          TAG: ${{ steps.facts.outputs.tag }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          REGISTRY_REPO: ${{ inputs.registry-repository }}
+        run: |
+          body="$RUNNER_TEMP/release-body.json"
+          resp="$RUNNER_TEMP/release-response.json"
+          if [ "$KIND" = "container" ]; then
+            if [ -z "$DIGEST" ] && [ "$DRY_RUN" = "true" ]; then
+              DIGEST="sha256:$(head -c 64 /dev/zero | tr '\0' '0')"
+            fi
+            # Pinned by digest: bbux and the runner refuse tags (the tag above
+            # only keeps the image findable in the registry).
+            image="$REGISTRY_REPO@$DIGEST"
+            echo "built $TAG → $image"
+            jq -n --arg branch "$BRANCH" --arg image "$image" --arg sha "$SHA" \
+                  --arg msg "$MESSAGE" --rawfile manifest bbux.toml \
+                  '{branch: $branch, image: $image, commit_sha: $sha, commit_message: $msg, manifest: $manifest}' > "$body"
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry run: would POST to $BBUX_URL (audience $AUDIENCE):"
+            if [ "$KIND" = "container" ]; then jq . "$body"; else echo "release-static branch=$BRANCH commit_sha=$SHA artifact=$(du -h "$RUNNER_TEMP/site.tgz" | cut -f1)"; fi
+            exit 0
+          fi
+
+          # The run's OIDC token, minted for bbux (needs id-token: write).
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::no OIDC token available: the calling workflow must grant permissions: id-token: write (and contents: read)"
+            exit 1
+          fi
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$AUDIENCE" '$a|@uri')" | jq -r .value)
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::GitHub did not issue an OIDC token for audience $AUDIENCE"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+
+          if [ "$KIND" = "container" ]; then
+            code=$(curl -sS --retry 3 --retry-connrefused --max-time 120 -o "$resp" -w '%{http_code}' \
+              -X POST "$BBUX_URL/api/deploy/release" \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              --data-binary @"$body") || code=000
+          else
+            code=$(curl -sS --retry 3 --retry-connrefused --max-time 300 -o "$resp" -w '%{http_code}' \
+              -X POST "$BBUX_URL/api/deploy/release-static" \
+              -H "Authorization: Bearer $token" \
+              --form-string "branch=$BRANCH" --form-string "commit_sha=$SHA" \
+              --form-string "commit_message=$MESSAGE" \
+              -F "manifest=<bbux.toml" -F "artifact=@$RUNNER_TEMP/site.tgz;type=application/gzip") || code=000
+          fi
+
+          if [ "$code" = "000" ]; then
+            echo "::error::could not reach bbux at $BBUX_URL"
+            exit 1
+          fi
+          status=$(jq -r '.status // empty' "$resp" 2>/dev/null || true)
+          message=$(jq -r '.message // empty' "$resp" 2>/dev/null || true)
+          problem=$(jq -r '.error // empty' "$resp" 2>/dev/null || true)
+          if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+            if [ "$status" = "noop" ]; then
+              echo "::notice::$message"
+            else
+              echo "::notice::${message:-released}"
+              jq -r '.releases[]? | "  \(.deployment): \(.status)  https://\(.hostname)"' "$resp" || true
+            fi
+            exit 0
+          fi
+          echo "::error::bbux refused the release ($code): ${problem:-$(head -c 500 "$resp")}"
+          jq -r '.releases[]? | "  \(.deployment): \(.status) \(.error // "")"' "$resp" 2>/dev/null || true
+          exit 1

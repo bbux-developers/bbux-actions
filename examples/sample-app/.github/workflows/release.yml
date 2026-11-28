@@ -1,0 +1,17 @@
+# The whole release setup of a bbux app repo: the App page's "CI setup"
+# snippet, verbatim. Every push builds the image and releases it to the
+# deployments tracking the pushed branch; workflow_dispatch lets bbux's
+# Release button run it.
+name: release
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  release:
+    uses: bbux-developers/bbux-actions/.github/workflows/release.yml@v1
+    secrets:
+      FLY_REGISTRY_TOKEN: ${{ secrets.FLY_REGISTRY_TOKEN }}

@@ -1,0 +1,7 @@
+# bbux.toml — how bbux-apps runs this repo (cms-design/21 § Must: the runtime
+# contract, item 9). Sent with every release; bbux validates it first.
+kind = "container"
+health = "/health"
+
+[env]
+LOG_FORMAT = "json"

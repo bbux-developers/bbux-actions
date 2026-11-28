@@ -42,3 +42,18 @@ jobs:
       e2e: false
       database: false
       integration: run
+
+  # release.yml for real up to the POST: reads examples/sample-app's bbux.toml,
+  # builds its image for linux/amd64, assembles the release body. Nothing is
+  # pushed or sent (a real release needs FLY_REGISTRY_TOKEN and a bbux app for
+  # the repository; README § Releasing).
+  release-dry-run:
+    name: release (dry run, examples/sample-app)
+    needs: actionlint
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      working-directory: examples/sample-app
+      dry-run: true
