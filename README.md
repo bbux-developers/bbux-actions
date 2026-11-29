@@ -186,6 +186,16 @@ this behaviour. All are standard gold-standard targets.
 | `e2e-install` | `e2e` | Install the Playwright browser **with OS deps**: `pnpm exec playwright install --with-deps chromium`. |
 | `e2e` | `e2e` | From nothing: bring up a **fresh** stack (e.g. `docker compose down -v` then `up --build -d --wait`), wait until it serves, then run Playwright. **Must honour `SHARD`** (see below). |
 
+### No real email
+
+CI never sends real email (cms-design/21 § Must: no real email outside Fly).
+`checks.yml` sets `MAGIC_LINK_LOG=true` and `EMAIL_LOG=true` in every job's
+environment and passes no email-provider secret. Your repo must honour them:
+sign-in codes (an installed SuperTokens `EmailDelivery` override, since
+SuperTokens otherwise mails through its own hosted service) and any other mail
+are logged, not sent, when the switch is `true`, and your `docker-compose.yml`
+defaults each switch to `true` as well.
+
 ### e2e sharding
 
 Each shard job runs:

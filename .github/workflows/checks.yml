@@ -68,6 +68,14 @@ permissions:
 
 env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  # No real email from CI (cms-design/21 § Must: no real email outside Fly).
+  # Each repo's docker-compose.yml already defaults its log switches to true;
+  # setting them here too means a compose stack, `go test` or a Makefile target
+  # in CI logs sign-in codes / invites / form mail instead of sending, even if
+  # a repo's default regresses. (Shell env beats .env in compose interpolation.)
+  # This workflow is never handed an email-provider secret either.
+  MAGIC_LINK_LOG: "true"
+  EMAIL_LOG: "true"
 
 jobs:
   lint:
