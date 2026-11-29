@@ -1,6 +1,6 @@
 # Reusable prod deploy for repos whose prod is its own Fly app (bbux →
 # bbux-cms, tcms-codes-react → tcms-codes). cms-design/20 § Branches: dev and
-# main: a release tag (vX.Y.Z) on main ships prod; this is the Fly half of that.
+# main: a release tag (v0.YYYYMMDD.N) on main ships prod; this is the Fly half of that.
 #
 #   checks (checks.yml, same inputs) ─▶ tag on main? ─▶ flyctl deploy
 #

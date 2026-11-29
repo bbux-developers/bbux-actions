@@ -1,7 +1,7 @@
 # Reusable release workflow for every bbux app repo (cms-design/20 § Release
 # flow, cms-design/21 § Must: CI). Builds what the repo's bbux.toml says and
 # hands it to bbux, which releases it to every deployment tracking the pushed
-# branch, or, for a release tag (vX.Y.Z) on main, to every deployment that
+# branch, or, for a release tag (v0.YYYYMMDD.N) on main, to every deployment that
 # releases on tags (cms-design/20 § Branches: dev and main).
 #
 #   kind = "container": build the repo's Dockerfile (linux/amd64), push it to

@@ -93,7 +93,7 @@ count as passed).
 ## Branches
 
 Every app repo has `dev` (dev: every push releases) and `main` (prod: only a
-release tag `vX.Y.Z` on main releases). `release.yml` handles both: a branch
+release tag `v0.YYYYMMDD.N` on main releases). `release.yml` handles both: a branch
 run releases the deployments tracking that branch, a tag run (only when the
 tagged commit is on `main`) releases the deployments that release on tags.
 Repos whose prod is its own Fly app add a `prod` job calling

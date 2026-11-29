@@ -1,6 +1,6 @@
 # The whole release setup of a bbux app repo: the App page's "CI setup"
 # snippet, verbatim. A push to dev builds the image and releases it to the
-# deployments tracking dev; a release tag (vX.Y.Z) on main releases it to the
+# deployments tracking dev; a release tag (v0.YYYYMMDD.N) on main releases it to the
 # deployments that release on tags (prod). workflow_dispatch lets bbux's
 # Release button run it.
 name: release
