@@ -2,12 +2,22 @@
 # bbux-cms, tcms-codes-react → tcms-codes). cms-design/20 § Branches: dev and
 # main: a release tag (v0.YYYYMMDD.N) on main ships prod; this is the Fly half of that.
 #
-#   checks (checks.yml, same inputs) ─▶ tag on main? ─▶ flyctl deploy
+#   checks (checks.yml, same inputs) ─▶ tag on main? ─▶ flyctl deploy ─▶ report to bbux
 #
 # Refuses a tag whose commit isn't on prod-branch, so a stray tag on a side
 # branch can't reach production. The only secret is FLY_API_TOKEN: a deploy
 # token for that one Fly app (`fly tokens create deploy -a <app>`), set as a
 # repository secret.
+#
+# After a successful deploy the `report` job tells bbux (cms-design/20 § Prod,
+# P1): POST <bbux-url>/api/deploy/release {fly_app, image@digest, commit_sha,
+# commit_message} with this run's GitHub OIDC token, exactly as release.yml
+# authenticates. bbux records it as a prod release of the deployment that
+# adopted that Fly app (it never deploys anything). Reporting never fails the
+# deploy: bbux unreachable, a refusal, or no OIDC token is a warning. It needs
+# the caller to grant `id-token: write` (bbux's and tcms-codes' release.yml
+# already do, at the workflow level); without it the job warns and skips.
+# Turn it off with `report-to-bbux: false`.
 #
 #   # in the app repo's release.yml, beside the bbux release job
 #   prod:
@@ -62,18 +72,37 @@ on:
         description: checks.yml `e2e-shards` input.
         type: number
         default: 1
+      report-to-bbux:
+        description: After the deploy, report the release (tag, commit, image digest, Fly app) to bbux. Never fails the deploy.
+        type: boolean
+        default: true
+      bbux-url:
+        description: The bbux control plane that records the prod release.
+        type: string
+        default: https://app.bbux.dev
+      audience:
+        description: OIDC token audience bbux expects (RELEASE_OIDC_AUDIENCE). Empty = bbux-url.
+        type: string
+        default: ""
+      fly-app:
+        description: The Fly app's name. Empty = the `app` in fly-config.
+        type: string
+        default: ""
     secrets:
       FLY_API_TOKEN:
         description: Fly deploy token for the app in fly-config.
         required: true
 
-permissions:
-  contents: read
+# No workflow-level permissions: each job states its own. `report` states none,
+# so it inherits the caller's (id-token: write when granted) and older callers
+# that don't grant it keep working: the job just warns.
 
 jobs:
   checks:
     name: Checks
     if: ${{ inputs.checks }}
+    permissions:
+      contents: read
     uses: bbux-developers/bbux-actions/.github/workflows/checks.yml@v1
     with:
       working-directory: ${{ inputs.working-directory }}
@@ -90,6 +119,12 @@ jobs:
     if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.deployed.outputs.app }}
+      image: ${{ steps.deployed.outputs.image }}
+      message: ${{ steps.deployed.outputs.message }}
     # One prod deploy per repo at a time; a newer tag cancels an older one.
     concurrency:
       group: deploy-fly-${{ github.repository }}
@@ -124,3 +159,88 @@ jobs:
           FLY_CONFIG: ${{ inputs.fly-config }}
           VERSION: ${{ github.ref_name }}
         run: flyctl deploy --remote-only -c "$FLY_CONFIG" --build-arg BUILD_VERSION="$VERSION"
+      # What was deployed, for the report: the app, the image its machines now
+      # run (pinned by digest) and the commit subject. Never fails the deploy.
+      - name: What was deployed
+        id: deployed
+        continue-on-error: true
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_CONFIG: ${{ inputs.fly-config }}
+          FLY_APP: ${{ inputs.fly-app }}
+        run: |
+          app="$FLY_APP"
+          if [ -z "$app" ]; then
+            app=$(sed -nE "s/^app[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" "$FLY_CONFIG" | head -1)
+          fi
+          image=""
+          if [ -n "$app" ]; then
+            image=$(flyctl machines list -a "$app" --json 2>/dev/null | jq -r '
+              [.[] | select(.state != "destroyed") | .image_ref
+                   | select((.digest // "") != "")
+                   | "\(.registry)/\(.repository)@\(.digest)"][0] // empty') || image=""
+          fi
+          {
+            echo "app=$app"
+            echo "image=$image"
+            echo "message<<BBUX_MSG_EOF"
+            git log -1 --format=%s "$GITHUB_SHA"
+            echo "BBUX_MSG_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "deployed ${app:-?} → ${image:-(digest unknown)}"
+
+  # Tell bbux about the prod release (cms-design/20 § Prod, P1). Best effort:
+  # every failure is a warning; the deploy above already succeeded.
+  report:
+    name: Report to bbux
+    needs: [deploy]
+    if: ${{ inputs.report-to-bbux && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Report the release
+        env:
+          BBUX_URL: ${{ inputs.bbux-url }}
+          AUDIENCE: ${{ inputs.audience || inputs.bbux-url }}
+          APP: ${{ needs.deploy.outputs.app }}
+          IMAGE: ${{ needs.deploy.outputs.image }}
+          MESSAGE: ${{ needs.deploy.outputs.message }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$APP" ] || [ -z "$IMAGE" ]; then
+            echo "::warning::not reporting $TAG to bbux: couldn't tell the Fly app (${APP:-?}) or its image digest (${IMAGE:-?})"
+            exit 0
+          fi
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::warning::not reporting $TAG to bbux: no OIDC token (the calling workflow must grant permissions: id-token: write)"
+            exit 0
+          fi
+          token=$(curl -fsS --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$AUDIENCE" '$a|@uri')" | jq -r .value) || token=""
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::warning::not reporting $TAG to bbux: GitHub did not issue an OIDC token for audience $AUDIENCE"
+            exit 0
+          fi
+          echo "::add-mask::$token"
+          body="$RUNNER_TEMP/fly-release.json"
+          resp="$RUNNER_TEMP/fly-release-response.json"
+          jq -n --arg app "$APP" --arg image "$IMAGE" --arg sha "$SHA" --arg msg "$MESSAGE" \
+            '{fly_app: $app, image: $image, commit_sha: $sha, commit_message: $msg}' > "$body"
+          # bbux-cms scales to zero: the first request wakes it (retries cover that).
+          code=$(curl -sS --retry 3 --retry-connrefused --max-time 90 -o "$resp" -w '%{http_code}' \
+            -X POST "$BBUX_URL/api/deploy/release" \
+            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            --data-binary @"$body") || code=000
+          if [ "$code" = "000" ]; then
+            echo "::warning::could not reach bbux at $BBUX_URL; $TAG is deployed, but bbux doesn't show it as a release"
+            exit 0
+          fi
+          message=$(jq -r '.message // empty' "$resp" 2>/dev/null || true)
+          problem=$(jq -r '.error // empty' "$resp" 2>/dev/null || true)
+          if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+            echo "::notice::bbux: ${message:-recorded}"
+          else
+            echo "::warning::bbux answered $code: ${problem:-$(head -c 300 "$resp")}"
+          fi
