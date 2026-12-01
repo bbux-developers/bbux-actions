@@ -62,6 +62,10 @@ on:
         description: checks.yml `e2e-shards` input.
         type: number
         default: 1
+      checks-self-hosted:
+        description: checks.yml `self-hosted` input (run the checks on the bbux CI server; private repos only).
+        type: boolean
+        default: false
     secrets:
       FLY_API_TOKEN:
         description: Fly deploy token for the app in fly-config.
@@ -83,6 +87,7 @@ jobs:
       integration: ${{ inputs.checks-integration }}
       e2e: ${{ inputs.checks-e2e }}
       e2e-shards: ${{ inputs.checks-e2e-shards }}
+      self-hosted: ${{ inputs.checks-self-hosted }}
 
   deploy:
     name: Deploy ${{ github.ref_name }}

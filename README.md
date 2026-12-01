@@ -74,7 +74,8 @@ count as passed).
 | `database` | bool | `true` | Repo has a database; the default for `integration` |
 | `integration` | string | `auto` | Run `make test-api-integration`: `auto` follows `database` (so existing callers are unchanged), `run` always runs it (integration tests that need no database), `skip` never does |
 | `e2e` | bool | `true` | Run `make e2e` |
-| `e2e-shards` | number | `1` | Parallel e2e shards |
+| `e2e-shards` | number | `1` | Parallel e2e shards (ignored with `self-hosted`) |
+| `self-hosted` | bool | `false` | Run every check in **one** job on the bbux CI server (`runs-on: [self-hosted, bbux-ci]`) instead of parallel GitHub-hosted jobs. **Private repos only** (the job refuses a public one, and bbux never wakes the server for one). Caches live on the server's volume. See bbux cms-design/20 § CI runner |
 | `working-directory` | string | `.` | Where the root Makefile is |
 | `go-version-file` | string | `go.mod` | Go version source (relative to `working-directory`) |
 | `web-dir` | string | `apps/web` | Web app dir, holds the `packageManager` pin |
@@ -89,6 +90,9 @@ count as passed).
   missing, is not pnpm, or is `pnpm@latest`. pnpm store cached on `pnpm-lock.yaml`.
 - Playwright browsers cached on `pnpm-lock.yaml`.
 - Runners are `ubuntu-24.04` with docker, so targets may use `docker` / `docker compose`.
+  With `self-hosted: true` the one job runs on the bbux CI server (Ubuntu 24.04,
+  docker + compose); Go and Node still come from setup-go / setup-node (tool
+  cache on the server's volume) and nothing uses `actions/cache`.
 
 ## Branches
 
@@ -152,7 +156,7 @@ secret that is not set: EH_ATS_TOKEN`, an unknown `bbux.toml` key, or
 | `dockerfile` | string | `Dockerfile` | relative to `working-directory` |
 | `registry-repository` | string | `registry.fly.io/bbux-apps` | Fly has one registry repository per app; every repo shares it |
 | `node-version`, `web-dir` | string | `22`, `apps/web` | static builds (pnpm via corepack, pinned by `packageManager`) |
-| `checks` | bool | `false` | run `checks.yml` first; release only if it passes (`checks-api`, `checks-web`, `checks-database`, `checks-e2e`, `checks-e2e-shards` pass through) |
+| `checks` | bool | `false` | run `checks.yml` first; release only if it passes (`checks-api`, `checks-web`, `checks-database`, `checks-e2e`, `checks-e2e-shards`, `checks-self-hosted` pass through) |
 | `dry-run` | bool | `false` | build, but push and send nothing (this repo's self-test) |
 
 Secret: `FLY_REGISTRY_TOKEN` (containers only): a Fly token that can push to

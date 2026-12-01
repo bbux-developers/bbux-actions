@@ -92,6 +92,10 @@ on:
         description: checks.yml `e2e-shards` input.
         type: number
         default: 1
+      checks-self-hosted:
+        description: checks.yml `self-hosted` input (run the checks on the bbux CI server; private repos only).
+        type: boolean
+        default: false
     secrets:
       FLY_REGISTRY_TOKEN:
         description: Fly token with push access to the bbux-apps registry (kind = "container").
@@ -115,6 +119,7 @@ jobs:
       database: ${{ inputs.checks-database }}
       e2e: ${{ inputs.checks-e2e }}
       e2e-shards: ${{ inputs.checks-e2e-shards }}
+      self-hosted: ${{ inputs.checks-self-hosted }}
 
   release:
     name: Release

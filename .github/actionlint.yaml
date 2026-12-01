@@ -1,0 +1,4 @@
+# Custom self-hosted runner labels (bbux CI server, bbux cms-design/20 § CI runner).
+self-hosted-runner:
+  labels:
+    - bbux-ci
