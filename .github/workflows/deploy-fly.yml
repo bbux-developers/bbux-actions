@@ -241,7 +241,10 @@ jobs:
   report:
     name: Report to bbux
     needs: [deploy]
-    if: ${{ inputs.report-to-bbux && needs.deploy.result == 'success' }}
+    # !cancelled(): without a status function GitHub adds success(), which is
+    # false when an earlier job in the chain was skipped (checks, with
+    # passed-ci), so the report would silently skip after a good deploy.
+    if: ${{ !cancelled() && inputs.report-to-bbux && needs.deploy.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
