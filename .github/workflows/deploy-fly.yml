@@ -2,7 +2,8 @@
 # bbux-cms, tcms-codes-react → tcms-codes). cms-design/20 § Branches: dev and
 # main: a release tag (v0.YYYYMMDD.N) on main ships prod; this is the Fly half of that.
 #
-#   checks (checks.yml, same inputs) ─▶ tag on main? ─▶ flyctl deploy ─▶ report to bbux
+#   checks (checks.yml, same inputs) ─┬▶ tag on main? ─▶ flyctl deploy ─▶ report to bbux
+#   or passed-ci (ci.yml already green on the tagged commit) ─┘
 #
 # Refuses a tag whose commit isn't on prod-branch, so a stray tag on a side
 # branch can't reach production. The only secret is FLY_API_TOKEN: a deploy
@@ -92,6 +93,14 @@ on:
         description: checks.yml `self-hosted` input (run the checks on the bbux CI server; private repos only).
         type: boolean
         default: false
+      passed-ci:
+        description: >-
+          Instead of re-running checks.yml, require that this workflow file
+          (e.g. ci.yml) passed on the tagged commit (it already ran when main was
+          pushed). Waits for a run still in progress; fails if none passed.
+          Saves a full re-test per release. The caller must grant `actions: read`.
+        type: string
+        default: ""
     secrets:
       FLY_API_TOKEN:
         description: Fly deploy token for the app in fly-config.
@@ -104,7 +113,7 @@ on:
 jobs:
   checks:
     name: Checks
-    if: ${{ inputs.checks }}
+    if: ${{ inputs.checks && inputs.passed-ci == '' }}
     permissions:
       contents: read
     uses: bbux-developers/bbux-actions/.github/workflows/checks.yml@v1
@@ -118,10 +127,43 @@ jobs:
       e2e-shards: ${{ inputs.checks-e2e-shards }}
       self-hosted: ${{ inputs.checks-self-hosted }}
 
+  # The tagged commit already passed `passed-ci` on main: deploy without a
+  # second full test run. Waits (≤ 45 min) for a run still going.
+  passed-ci:
+    name: Passed ${{ inputs.passed-ci }}
+    if: ${{ inputs.passed-ci != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      actions: read
+    steps:
+      - name: ${{ inputs.passed-ci }} passed on ${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          WORKFLOW: ${{ inputs.passed-ci }}
+        run: |
+          deadline=$(( $(date +%s) + 45*60 ))
+          while :; do
+            runs=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$SHA&event=push&per_page=20" \
+              --jq '[.workflow_runs[] | {status, conclusion}]')
+            if echo "$runs" | jq -e 'any(.[]; .conclusion == "success")' >/dev/null; then
+              echo "$WORKFLOW passed on $SHA"; exit 0
+            fi
+            if ! echo "$runs" | jq -e 'any(.[]; .status != "completed")' >/dev/null; then
+              echo "::error::$WORKFLOW has not passed on $SHA (push main and let it pass, then re-run this workflow)"; exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::$WORKFLOW still running on $SHA after 45 min"; exit 1
+            fi
+            echo "$WORKFLOW still running on $SHA; waiting"; sleep 30
+          done
+
   deploy:
     name: Deploy ${{ github.ref_name }}
-    needs: [checks]
-    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    needs: [checks, passed-ci]
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') && (needs.passed-ci.result == 'success' || needs.passed-ci.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

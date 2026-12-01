@@ -12,7 +12,7 @@ The standard these implement is `cms-design/21-gold-standard.md` in bbux
 | `.github/workflows/checks.yml` | ready (`v1`) | lint, typecheck, unit tests, API integration tests, sharded Playwright e2e |
 | `.github/workflows/release.yml` | ready (`v1`) | build per `bbux.toml` (image → `registry.fly.io/bbux-apps`, or a static site) and release it to bbux staging, authenticated by GitHub OIDC |
 | `teardown` (stop a branch's deployments on branch delete) | not yet | |
-| `.github/workflows/deploy-fly.yml` | ready (`v1`) | prod deploy for repos whose prod is its own Fly app: checks, refuse a tag that isn't on `main`, `flyctl deploy` (secret `FLY_API_TOKEN`), then report the release (tag, commit, image digest, Fly app) to bbux with the run's OIDC token (best effort; `report-to-bbux: false` turns it off) |
+| `.github/workflows/deploy-fly.yml` | ready (`v1`) | prod deploy for repos whose prod is its own Fly app: checks (or `passed-ci: ci.yml`: require the CI run that already passed on the tagged commit, no re-test; caller grants `actions: read`), refuse a tag that isn't on `main`, `flyctl deploy` (secret `FLY_API_TOKEN`), then report the release (tag, commit, image digest, Fly app) to bbux with the run's OIDC token (best effort; `report-to-bbux: false` turns it off) |
 | `.github/workflows/self-test.yml` | this repo's CI | actionlint, then `checks.yml` run for real against `sample-app/` (full, and once with `database: false, integration: run`), and `release.yml` as a dry run against `examples/sample-app/` |
 
 ## Use it
