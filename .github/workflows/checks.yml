@@ -37,9 +37,17 @@ on:
         type: boolean
         default: true
       e2e-shards:
-        description: Number of parallel e2e shards; each runs `make e2e SHARD=i/n`.
+        description: Number of parallel e2e shards; each runs `make e2e SHARD=i/n`. Ignored with `self-hosted`.
         type: number
         default: 1
+      self-hosted:
+        description: >-
+          Run every check in ONE job on the bbux CI server (runs-on [self-hosted,
+          bbux-ci]; bbux cms-design/20 § CI runner) instead of parallel jobs on
+          GitHub-hosted runners. PRIVATE repos only: the server never takes a
+          public repo's job.
+        type: boolean
+        default: false
       working-directory:
         description: Directory holding the root Makefile, relative to the repo root.
         type: string
@@ -80,7 +88,7 @@ env:
 jobs:
   lint:
     name: Lint
-    if: ${{ inputs.api || inputs.web }}
+    if: ${{ !inputs.self-hosted && (inputs.api || inputs.web) }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -126,7 +134,7 @@ jobs:
 
   typecheck:
     name: Typecheck
-    if: ${{ inputs.web }}
+    if: ${{ !inputs.self-hosted && inputs.web }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -156,7 +164,7 @@ jobs:
 
   test-api:
     name: Test (api)
-    if: ${{ inputs.api }}
+    if: ${{ !inputs.self-hosted && inputs.api }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -173,7 +181,7 @@ jobs:
 
   test-web:
     name: Test (web)
-    if: ${{ inputs.web }}
+    if: ${{ !inputs.self-hosted && inputs.web }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -206,7 +214,7 @@ jobs:
     # `integration: auto` follows `database` (backward compatible). Any value but
     # auto/skip runs the job, so a typo fails the check below instead of silently
     # skipping the tests.
-    if: ${{ inputs.api && ((inputs.integration == 'auto' && inputs.database) || (inputs.integration != 'auto' && inputs.integration != 'skip')) }}
+    if: ${{ !inputs.self-hosted && inputs.api && ((inputs.integration == 'auto' && inputs.database) || (inputs.integration != 'auto' && inputs.integration != 'skip')) }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -234,7 +242,7 @@ jobs:
 
   e2e-plan:
     name: E2E plan
-    if: ${{ inputs.e2e }}
+    if: ${{ !inputs.self-hosted && inputs.e2e }}
     runs-on: ubuntu-24.04
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
@@ -321,12 +329,121 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # ── Self-hosted: every check in one job on the bbux CI server ──────────────
+  # The server runs one job at a time (each e2e stack binds fixed ports), so
+  # parallel jobs would only queue; one job also checks out, installs and warms
+  # the toolchains once. Caches live on the server's volume (Go module/build
+  # cache, pnpm store, Playwright browsers, Docker layers), so no actions/cache.
+  # Steps after install run even if an earlier check failed (!cancelled()), so
+  # one run shows every failure; e2e runs only when everything before passed.
+  self-hosted:
+    name: Checks (bbux-ci)
+    if: ${{ inputs.self-hosted }}
+    runs-on: [self-hosted, bbux-ci]
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Check the integration input
+        working-directory: .
+        env:
+          INTEGRATION: ${{ inputs.integration }}
+        run: |
+          case "$INTEGRATION" in
+            auto|run|skip) ;;
+            *) echo "::error::integration must be auto, run or skip (got '$INTEGRATION')"; exit 1 ;;
+          esac
+      - name: Refuse a public repository
+        working-directory: .
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$PRIVATE" != "true" ]; then
+            echo "::error::the bbux CI server runs private repositories only (fork PRs could run code next to its caches)"; exit 1
+          fi
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        if: ${{ inputs.api }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache: false
+      - name: Set up Node
+        if: ${{ inputs.web || inputs.e2e }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Enable pinned pnpm (corepack)
+        if: ${{ inputs.web || inputs.e2e }}
+        working-directory: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+        run: |
+          pm=$(node -p "require('./package.json').packageManager || ''")
+          case "$pm" in
+            pnpm@latest*|"") echo "::error file=${{ inputs.web-dir }}/package.json::packageManager must pin pnpm to an exact version (got '$pm')"; exit 1 ;;
+            pnpm@[0-9]*) ;;
+            *) echo "::error file=${{ inputs.web-dir }}/package.json::packageManager must be pnpm (got '$pm')"; exit 1 ;;
+          esac
+          corepack enable
+          echo "pnpm $(pnpm --version)"
+      - name: make install-web
+        if: ${{ inputs.web || inputs.e2e }}
+        run: make install-web
+      - name: make lint
+        if: ${{ inputs.api || inputs.web }}
+        run: make lint
+      - name: make typecheck
+        if: ${{ !cancelled() && inputs.web }}
+        run: make typecheck
+      - name: make test-api
+        if: ${{ !cancelled() && inputs.api }}
+        run: make test-api
+      - name: make test-web
+        if: ${{ !cancelled() && inputs.web }}
+        run: make test-web
+      - name: make test-api-integration
+        if: ${{ !cancelled() && inputs.api && ((inputs.integration == 'auto' && inputs.database) || inputs.integration == 'run') }}
+        run: make test-api-integration
+      - name: make e2e-install
+        if: ${{ inputs.e2e }}
+        run: make e2e-install
+      - name: make e2e
+        if: ${{ inputs.e2e }}
+        run: make e2e
+      - name: make down
+        # Never leave a stack running on the shared server.
+        if: ${{ always() && (inputs.e2e || inputs.database) }}
+        run: make down || true
+      - name: Locate Playwright report
+        id: report
+        if: ${{ failure() && inputs.e2e }}
+        working-directory: .
+        env:
+          BASE: ${{ inputs.working-directory }}/${{ inputs.web-dir }}
+          PATHS: ${{ inputs.playwright-report-paths }}
+        run: |
+          {
+            echo "paths<<EOF_PATHS"
+            while IFS= read -r p; do [ -n "$p" ] && echo "$BASE/$p"; done <<< "$PATHS"
+            echo "EOF_PATHS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload Playwright report
+        if: ${{ failure() && inputs.e2e }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: ${{ steps.report.outputs.paths }}
+          retention-days: 14
+          if-no-files-found: ignore
+
   # One stable status to require in branch protection, whatever ran.
   checks:
     name: All checks
     if: ${{ always() }}
-    needs: [lint, typecheck, test-api, test-web, test-api-integration, e2e-plan, e2e]
-    runs-on: ubuntu-24.04
+    needs: [lint, typecheck, test-api, test-web, test-api-integration, e2e-plan, e2e, self-hosted]
+    # On the CI server when self-hosted: a GitHub-hosted job bills a whole
+    # minute even for this one-second check, and the server is awake anyway.
+    runs-on: ${{ inputs.self-hosted && fromJSON('["self-hosted","bbux-ci"]') || 'ubuntu-24.04' }}
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
