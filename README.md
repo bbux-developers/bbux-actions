@@ -159,9 +159,12 @@ secret that is not set: EH_ATS_TOKEN`, an unknown `bbux.toml` key, or
 | `checks` | bool | `false` | run `checks.yml` first; release only if it passes (`checks-api`, `checks-web`, `checks-database`, `checks-e2e`, `checks-e2e-shards`, `checks-self-hosted` pass through) |
 | `dry-run` | bool | `false` | build, but push and send nothing (this repo's self-test) |
 
-Secret: `FLY_REGISTRY_TOKEN` (containers only): a Fly token that can push to
-the `bbux-apps` registry. Set it **once per GitHub organisation** as an
-organisation secret (bbux-developers, total-cms), not per repository.
+Secret: `FLY_REGISTRY_TOKEN` (**containers only**; a static site needs no
+secret): a Fly token that can push to the `bbux-apps` registry
+(`fly tokens create deploy -a bbux-apps`, one per repository so each can be
+revoked alone). Set it as a **repository** secret: on GitHub Free, organisation
+secrets don't reach private repositories (an org secret works only for public
+repositories or on a paid plan).
 
 ### Releasing (first time, for a new repository)
 

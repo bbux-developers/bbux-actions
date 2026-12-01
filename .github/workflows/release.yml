@@ -13,8 +13,9 @@
 # bbux authenticates the POST with this run's GitHub OIDC token (audience = the
 # bbux URL): it proves the repository and branch, so there is no bbux secret.
 # The caller must grant `id-token: write`. The only secret is
-# FLY_REGISTRY_TOKEN (push to the bbux-apps registry; containers only), set
-# once per GitHub organisation.
+# FLY_REGISTRY_TOKEN (push to the bbux-apps registry; containers only; a
+# static site needs no secret). A repository secret: on GitHub Free, org
+# secrets don't reach private repositories.
 #
 # bbux's answer decides the result: 200 (released, or "no deployment tracks
 # branch x") is green; a 4xx/5xx fails the run with bbux's sentence.
@@ -213,7 +214,7 @@ jobs:
           FLY_REGISTRY_TOKEN: ${{ secrets.FLY_REGISTRY_TOKEN }}
         run: |
           if [ -z "$FLY_REGISTRY_TOKEN" ]; then
-            echo "::error::secret FLY_REGISTRY_TOKEN is not set: pass it to release.yml (secrets: FLY_REGISTRY_TOKEN: \${{ secrets.FLY_REGISTRY_TOKEN }}); it is an organisation secret, set once per GitHub org"
+            echo "::error::secret FLY_REGISTRY_TOKEN is not set: pass it to release.yml (secrets: FLY_REGISTRY_TOKEN: \${{ secrets.FLY_REGISTRY_TOKEN }}); set it as a repository secret (GitHub Free org secrets do not reach private repositories): fly tokens create deploy -a bbux-apps"
             exit 1
           fi
       - name: Set up Buildx
