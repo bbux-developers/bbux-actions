@@ -166,6 +166,11 @@ revoked alone). Set it as a **repository** secret: on GitHub Free, organisation
 secrets don't reach private repositories (an org secret works only for public
 repositories or on a paid plan).
 
+Build arg: every container build gets `BBUX_BUILD_ID` (the run id). A site whose
+Dockerfile prerenders pages from bbux content declares `ARG BBUX_BUILD_ID` just before
+the prerender step, so a re-run on the same commit (a site-editor publish) re-renders
+instead of reusing the cached layer.
+
 ### Releasing (first time, for a new repository)
 
 1. In bbux (app.bbux.dev → Apps): create the App with **Repository** =

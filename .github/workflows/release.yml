@@ -242,6 +242,13 @@ jobs:
           sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # A site-editor publish re-runs this on the SAME commit to refresh the
+          # prerendered HTML (bbux cms-design/27 § E4). A site's Dockerfile can
+          # declare `ARG BBUX_BUILD_ID` just before its prerender step so that step
+          # reruns instead of coming from the cache. Unused elsewhere (Docker
+          # only warns about an unconsumed build-arg).
+          build-args: |
+            BBUX_BUILD_ID=${{ github.run_id }}-${{ github.run_attempt }}
 
       # ── static ─────────────────────────────────────────────────────────────
       - name: Set up Node
