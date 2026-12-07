@@ -18,7 +18,8 @@
 # secrets don't reach private repositories.
 #
 # bbux's answer decides the result: 200 (released, or "no deployment tracks
-# branch x") is green; a 4xx/5xx fails the run with bbux's sentence.
+# branch x") is green; a 4xx fails the run with bbux's sentence; no answer or
+# a 5xx is retried (5 tries, ~3 min) after waking bbux via /health, then fails.
 #
 #   # .github/workflows/release.yml in the app repo
 #   on: { push: { branches: [dev], tags: ['v*'] }, workflow_dispatch: {} }
@@ -314,6 +315,14 @@ jobs:
             exit 0
           fi
 
+          # bbux and its database sleep when idle; wake them (≤ ~3 min) before minting the short-lived token.
+          for i in $(seq 1 18); do
+            h=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "$BBUX_URL/health" 2>/dev/null) || h=000
+            [ "$h" = "200" ] && break
+            echo "bbux /health answered $h; waiting (attempt $i/18)"
+            sleep 10
+          done
+
           # The run's OIDC token, minted for bbux (needs id-token: write).
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "::error::no OIDC token available: the calling workflow must grant permissions: id-token: write (and contents: read)"
@@ -327,19 +336,30 @@ jobs:
           fi
           echo "::add-mask::$token"
 
-          if [ "$KIND" = "container" ]; then
-            code=$(curl -sS --retry 3 --retry-connrefused --max-time 120 -o "$resp" -w '%{http_code}' \
-              -X POST "$BBUX_URL/api/deploy/release" \
-              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-              --data-binary @"$body") || code=000
-          else
-            code=$(curl -sS --retry 3 --retry-connrefused --max-time 300 -o "$resp" -w '%{http_code}' \
-              -X POST "$BBUX_URL/api/deploy/release-static" \
-              -H "Authorization: Bearer $token" \
-              --form-string "branch=$BRANCH" --form-string "commit_sha=$SHA" \
-              --form-string "commit_message=$MESSAGE" \
-              -F "manifest=<bbux.toml" -F "artifact=@$RUNNER_TEMP/site.tgz;type=application/gzip") || code=000
-          fi
+          post() {
+            if [ "$KIND" = "container" ]; then
+              curl -sS --max-time 120 -o "$resp" -w '%{http_code}' \
+                -X POST "$BBUX_URL/api/deploy/release" \
+                -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+                --data-binary @"$body"
+            else
+              curl -sS --max-time 300 -o "$resp" -w '%{http_code}' \
+                -X POST "$BBUX_URL/api/deploy/release-static" \
+                -H "Authorization: Bearer $token" \
+                --form-string "branch=$BRANCH" --form-string "commit_sha=$SHA" \
+                --form-string "commit_message=$MESSAGE" \
+                -F "manifest=<bbux.toml" -F "artifact=@$RUNNER_TEMP/site.tgz;type=application/gzip"
+            fi
+          }
+          # A 5xx or no answer is bbux (or its database) waking or restarting: retry with backoff, ~3 min in all.
+          for attempt in 1 2 3 4 5; do
+            code=$(post) || code=000
+            case "$code" in 000|5??) ;; *) break ;; esac
+            [ "$attempt" = 5 ] && break
+            wait_s=$((attempt * 15))
+            echo "::warning::bbux answered $code (attempt $attempt/5): $(head -c 300 "$resp" 2>/dev/null); retrying in ${wait_s}s"
+            sleep "$wait_s"
+          done
 
           if [ "$code" = "000" ]; then
             echo "::error::could not reach bbux at $BBUX_URL"

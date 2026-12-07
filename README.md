@@ -141,8 +141,11 @@ bbux verifies it against GitHub's keys and takes the **app** from the
 **branch** from the `ref` claim. There is no bbux token to store; a workflow in
 another repository, or for another branch, can't release here.
 
-**Result:** 200 is green (released, or "no deployment tracks branch x"). Any
-4xx/5xx fails the run with bbux's sentence, e.g. `deployment tcms needs a
+**Result:** 200 is green (released, or "no deployment tracks branch x"). Before
+the POST the step waits (up to ~3 min) for bbux's `/health` to answer 200, which
+wakes a sleeping bbux and its database; no answer or a 5xx is then retried 5
+times over ~3 min. A 4xx, or a 5xx that outlasts the retries, fails the run with
+bbux's sentence, e.g. `deployment tcms needs a
 secret that is not set: EH_ATS_TOKEN`, an unknown `bbux.toml` key, or
 `no bbux app has the repository github.com/acme/x`.
 
